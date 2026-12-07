@@ -331,22 +331,30 @@ def _repair_tool_result_messages(bedrock_formatted_messages: list[dict[str, Any]
     # - Within the new group the tool call IDs of the tool result messages are in the same order as the tool call
     #   messages
     # - The tool result messages are in the same order as the original message list
+    # - A cache point stays with the tool results of its own message, placed after the whole group, instead of being
+    #   copied into every group
     repaired_tool_result_prompts = []
     for tool_call_ids in group_to_tool_call_ids.values():
         regrouped_tool_result = []
+        # indices of the tool result messages that contributed to this group, so their cache points come along
+        contributing_message_idxs: list[int] = []
         original_idx = None
         for tool_call_id in tool_call_ids:
             for idx, tool_result in tool_result_messages:
-                tool_result_contents = [c for c in tool_result["content"] if "toolResult" in c or "cachePoint" in c]
-                for content in tool_result_contents:
+                for content in tool_result["content"]:
                     if "toolResult" in content and content["toolResult"]["toolUseId"] == tool_call_id:
                         regrouped_tool_result.append(content)
+                        if idx not in contributing_message_idxs:
+                            contributing_message_idxs.append(idx)
                         # Keep track of the original index of the last tool result message
                         original_idx = idx
-                    elif "cachePoint" in content and content not in regrouped_tool_result:
-                        regrouped_tool_result.append(content)
 
         if regrouped_tool_result and original_idx is not None:
+            for idx, tool_result in tool_result_messages:
+                if idx in contributing_message_idxs:
+                    for content in tool_result["content"]:
+                        if "cachePoint" in content and content not in regrouped_tool_result:
+                            regrouped_tool_result.append(content)
             repaired_tool_result_prompts.append((original_idx, {"role": "user", "content": regrouped_tool_result}))
 
     # Remove the tool result messages from bedrock_formatted_messages

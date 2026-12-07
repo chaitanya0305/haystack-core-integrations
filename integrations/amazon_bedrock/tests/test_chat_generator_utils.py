@@ -343,6 +343,51 @@ class TestAmazonBedrockChatGeneratorUtils:
             ],
         }
 
+    def test_format_messages_keeps_tool_result_cache_point_in_its_own_turn(self):
+        paris = ToolCall(id="paris", tool_name="weather", arguments={"city": "Paris"})
+        rome = ToolCall(id="rome", tool_name="weather", arguments={"city": "Rome"})
+        messages = [
+            ChatMessage.from_user("What is the weather in Paris and then in Rome?"),
+            ChatMessage.from_assistant(tool_calls=[paris]),
+            ChatMessage.from_tool(tool_result="Sunny", origin=paris),
+            ChatMessage.from_assistant(tool_calls=[rome]),
+            ChatMessage.from_tool(tool_result="Rainy", origin=rome, meta={"cachePoint": {"type": "default"}}),
+        ]
+
+        _, formatted_messages = _format_messages(messages)
+
+        assert formatted_messages[2] == {
+            "role": "user",
+            "content": [{"toolResult": {"toolUseId": "paris", "content": [{"text": "Sunny"}]}}],
+        }
+        assert formatted_messages[4] == {
+            "role": "user",
+            "content": [
+                {"toolResult": {"toolUseId": "rome", "content": [{"text": "Rainy"}]}},
+                {"cachePoint": {"type": "default"}},
+            ],
+        }
+        cache_points = [c for m in formatted_messages for c in m["content"] if "cachePoint" in c]
+        assert len(cache_points) == 1
+
+    def test_format_messages_puts_tool_result_cache_point_after_parallel_results(self):
+        paris = ToolCall(id="paris", tool_name="weather", arguments={"city": "Paris"})
+        rome = ToolCall(id="rome", tool_name="weather", arguments={"city": "Rome"})
+        messages = [
+            ChatMessage.from_user("What is the weather in Paris and Rome?"),
+            ChatMessage.from_assistant(tool_calls=[paris, rome]),
+            ChatMessage.from_tool(tool_result="Sunny", origin=paris, meta={"cachePoint": {"type": "default"}}),
+            ChatMessage.from_tool(tool_result="Rainy", origin=rome),
+        ]
+
+        _, formatted_messages = _format_messages(messages)
+
+        assert formatted_messages[2]["content"] == [
+            {"toolResult": {"toolUseId": "paris", "content": [{"text": "Sunny"}]}},
+            {"toolResult": {"toolUseId": "rome", "content": [{"text": "Rainy"}]}},
+            {"cachePoint": {"type": "default"}},
+        ]
+
     def test_format_messages_with_cache_point(self):
         meta = {"cachePoint": {"type": "default"}}
 
