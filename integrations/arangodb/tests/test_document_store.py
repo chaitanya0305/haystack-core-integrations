@@ -8,7 +8,7 @@ from unittest.mock import MagicMock
 
 import pytest
 from haystack.dataclasses import Document
-from haystack.document_stores.errors import DuplicateDocumentError
+from haystack.document_stores.errors import DocumentStoreError, DuplicateDocumentError
 from haystack.document_stores.types import DuplicatePolicy
 from haystack.testing.document_store import DocumentStoreBaseTests
 from haystack.utils import Secret
@@ -48,6 +48,13 @@ def _require_live_arango() -> tuple[str, str]:
     if not host or not password:
         pytest.skip("Set ARANGO_HOST and ARANGO_PASSWORD to run integration tests.")
     return host, password
+
+
+def _insert_error(error_code: int, message: str) -> Exception:
+    """An insert result for a rejected document, as python-arango returns it with `silent=False`."""
+    error = Exception(message)
+    error.error_code = error_code
+    return error
 
 
 def _mock_db(store: ArangoDocumentStore, collection_docs: list[dict] | None = None) -> MagicMock:
@@ -246,7 +253,7 @@ class TestArangoDocumentStoreWriteDocuments:
         store = _make_store()
         _mock_db(store)
         doc = Document(content="test")
-        store._col.insert_many.return_value = [Exception("unique constraint violated")]
+        store._col.insert_many.return_value = [_insert_error(1210, "unique constraint violated")]
         with pytest.raises(DuplicateDocumentError):
             store.write_documents([doc], policy=DuplicatePolicy.FAIL)
 
@@ -254,7 +261,7 @@ class TestArangoDocumentStoreWriteDocuments:
         store = _make_store()
         _mock_db(store)
         doc = Document(content="test")
-        store._col.insert_many.return_value = [Exception("unique constraint violated")]
+        store._col.insert_many.return_value = [_insert_error(1210, "unique constraint violated")]
         written = store.write_documents([doc], policy=DuplicatePolicy.SKIP)
         assert written == 0
         store._col.insert_many.assert_called_once()
@@ -268,6 +275,15 @@ class TestArangoDocumentStoreWriteDocuments:
         assert written == 1
         call_kwargs = store._col.insert_many.call_args
         assert call_kwargs.kwargs.get("overwrite") is True
+
+    @pytest.mark.parametrize("policy", [DuplicatePolicy.FAIL, DuplicatePolicy.SKIP, DuplicatePolicy.OVERWRITE])
+    def test_write_non_duplicate_error_raises(self, policy):
+        store = _make_store()
+        _mock_db(store)
+        doc = Document(id="docs/report.pdf", content="test")
+        store._col.insert_many.return_value = [_insert_error(1221, "illegal document key")]
+        with pytest.raises(DocumentStoreError, match="illegal document key"):
+            store.write_documents([doc], policy=policy)
 
 
 class TestArangoDocumentStoreDeleteDocuments:
@@ -539,6 +555,13 @@ class TestArangoDocumentStoreIntegration(DocumentStoreBaseTests):
     def test_write_documents(self, document_store):
         docs = [Document(content="doc1"), Document(content="doc2")]
         assert document_store.write_documents(docs) == 2
+
+    @pytest.mark.parametrize("policy", [DuplicatePolicy.FAIL, DuplicatePolicy.SKIP, DuplicatePolicy.OVERWRITE])
+    def test_write_documents_invalid_key_raises(self, document_store, policy):
+        # "/" is not allowed in an ArangoDB document key; the document must not be dropped silently
+        with pytest.raises(DocumentStoreError, match="illegal document key"):
+            document_store.write_documents([Document(id="docs/report.pdf", content="x")], policy=policy)
+        assert document_store.count_documents() == 0
 
     def test_close_and_reopen(self, document_store):
         assert document_store.count_documents() == 0

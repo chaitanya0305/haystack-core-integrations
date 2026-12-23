@@ -12,7 +12,7 @@ from arango.cursor import Cursor
 from arango.database import StandardDatabase
 from haystack import default_from_dict, default_to_dict, logging
 from haystack.dataclasses import Document
-from haystack.document_stores.errors import DuplicateDocumentError
+from haystack.document_stores.errors import DocumentStoreError, DuplicateDocumentError
 from haystack.document_stores.types import DuplicatePolicy
 from haystack.utils.auth import Secret, deserialize_secrets_inplace
 
@@ -29,6 +29,9 @@ _SIMILARITY_AQL: dict[str, tuple[str, str, str]] = {
 }
 
 _VECTOR_INDEX_NAME = "haystack_vector_index"
+
+# ArangoDB error code for "unique constraint violated", returned when a document key already exists
+_ERR_UNIQUE_CONSTRAINT_VIOLATED = 1210
 
 # The collection name is never interpolated into AQL. It is passed as a collection bind parameter
 # (`@@collection`), so an attacker-controlled name can only ever name a collection — a payload such
@@ -219,6 +222,8 @@ class ArangoDocumentStore:
         :param policy: How to handle duplicates — `OVERWRITE`, `SKIP`, or `FAIL` (default).
         :raises ValueError: If `documents` contains non-`Document` objects.
         :raises DuplicateDocumentError: If a duplicate is found and policy is `FAIL`.
+        :raises DocumentStoreError: If ArangoDB rejects a document for any reason other than a duplicate ID,
+            for example an ID that is not a valid ArangoDB document key.
         :returns: Number of documents written.
         """
         if not documents:
@@ -241,6 +246,10 @@ class ArangoDocumentStore:
         written = 0
         for i, result in enumerate(results):
             if isinstance(result, Exception):
+                # Only a key conflict is a duplicate; any other rejection would otherwise be skipped silently
+                if getattr(result, "error_code", None) != _ERR_UNIQUE_CONSTRAINT_VIOLATED:
+                    msg = f"Failed to write document with id '{documents[i].id}': {result}"
+                    raise DocumentStoreError(msg) from result
                 if policy == DuplicatePolicy.FAIL:
                     msg = f"Document with id '{documents[i].id}' already exists."
                     raise DuplicateDocumentError(msg)
