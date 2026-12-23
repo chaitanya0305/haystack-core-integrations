@@ -103,6 +103,8 @@ class ArangoDocumentStore:
         :param recreate_collection: If `True`, drop and recreate the collection on startup.
         :param similarity_function: Vector similarity function to use for embedding retrieval.
             One of `"cosine"` (default), `"dot_product"`, or `"l2"`.
+            Retrieved documents score higher the closer they are: the cosine similarity for `"cosine"`, the
+            inner product for `"dot_product"`, and `1 / (1 + distance)` of the Euclidean distance for `"l2"`.
         """
         self.host = host
         self.database = database
@@ -270,7 +272,7 @@ class ArangoDocumentStore:
         filters: dict[str, Any] | None = None,
     ) -> list[Document]:
         """
-        Retrieves documents most similar to the query embedding using cosine similarity.
+        Retrieves documents most similar to the query embedding using the configured similarity function.
 
         This method is used internally by `ArangoEmbeddingRetriever`.
 
@@ -333,6 +335,10 @@ class ArangoDocumentStore:
             score = record.pop("score", None)
             d = _arango_to_doc(record)
             if score is not None:
+                if self.similarity_function == "l2":
+                    # APPROX_NEAR_L2 returns a distance, where lower is closer. Map it to a score where higher is
+                    # closer, as for the other similarity functions and the other document stores.
+                    score = 1 / (1 + score)
                 d = dataclasses.replace(d, score=score)
             docs.append(d)
         return docs

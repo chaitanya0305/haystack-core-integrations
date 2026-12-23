@@ -503,6 +503,27 @@ class TestArangoDocumentStoreEmbeddingRetrieval:
         assert "APPROX_NEAR_L2" in aql
         assert "ASC" in aql
 
+    def test_embedding_retrieval_l2_scores_closer_documents_higher(self):
+        store = _make_store(similarity_function="l2")
+        # APPROX_NEAR_L2 returns Euclidean distances, closest first
+        _mock_db(
+            store,
+            [
+                {"_key": "near", "content": "x", "meta": {}, "score": 0.0},
+                {"_key": "far", "content": "y", "meta": {}, "score": 3.0},
+            ],
+        )
+        docs = store._embedding_retrieval(query_embedding=[0.1, 0.2, 0.3], top_k=2)
+        assert [d.id for d in docs] == ["near", "far"]
+        assert [d.score for d in docs] == [pytest.approx(1.0), pytest.approx(0.25)]
+
+    @pytest.mark.parametrize("similarity_function", ["cosine", "dot_product"])
+    def test_embedding_retrieval_similarity_scores_unchanged(self, similarity_function):
+        store = _make_store(similarity_function=similarity_function)
+        _mock_db(store, [{"_key": "1", "content": "x", "meta": {}, "score": 0.8}])
+        docs = store._embedding_retrieval(query_embedding=[0.1, 0.2, 0.3], top_k=1)
+        assert docs[0].score == pytest.approx(0.8)
+
     def test_embedding_retrieval_no_pre_sort_filter(self):
         # The vector index is only used when APPROX_NEAR_* is followed directly by SORT/LIMIT.
         store = _make_store()
@@ -539,6 +560,36 @@ class TestArangoDocumentStoreIntegration(DocumentStoreBaseTests):
     def test_write_documents(self, document_store):
         docs = [Document(content="doc1"), Document(content="doc2")]
         assert document_store.write_documents(docs) == 2
+
+    def test_embedding_retrieval_l2_scores_closer_documents_higher(self):
+        host, _ = _require_live_arango()
+        store = ArangoDocumentStore(
+            host=host,
+            database="haystack_test",
+            username=Secret.from_env_var("ARANGO_USERNAME", strict=False),
+            password=Secret.from_env_var("ARANGO_PASSWORD"),
+            collection_name="test_l2_scores",
+            embedding_dimension=2,
+            recreate_collection=True,
+            similarity_function="l2",
+        )
+        try:
+            store.write_documents(
+                [
+                    Document(id="near", content="near", embedding=[1.0, 0.0]),
+                    Document(id="far", content="far", embedding=[1.0, 3.0]),
+                ]
+            )
+            for filters in (None, {"field": "content", "operator": "!=", "value": "other"}):
+                hits = store._embedding_retrieval(query_embedding=[1.0, 0.0], top_k=2, filters=filters)
+                assert [d.id for d in hits] == ["near", "far"]
+                assert [d.score for d in hits] == [pytest.approx(1.0), pytest.approx(0.25)]
+        finally:
+            with contextlib.suppress(Exception):
+                store._ensure_connected()
+                if store._db and store._db.has_collection(store.collection_name):
+                    store._db.delete_collection(store.collection_name)
+            store.close()
 
     def test_close_and_reopen(self, document_store):
         assert document_store.count_documents() == 0
